@@ -12,4 +12,5 @@ profiles:
       bits: "8"
       parity: none
       stop_bits: "1"
-    port: COM3
+    port: COM7
+    remove_local_paths: true
