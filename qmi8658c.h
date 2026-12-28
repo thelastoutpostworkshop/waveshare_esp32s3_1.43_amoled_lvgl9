@@ -2,6 +2,7 @@
 //
 #ifndef QMI8658C_H
 #define QMI8658C_H
+#include <stdbool.h>
 #define QMI8658_USE_SPI
 //#define QMI8658_SYNC_SAMPLE_MODE
 //#define QMI8658_SOFT_SELFTEST
@@ -349,8 +350,9 @@ extern unsigned char qmi8658_readStatus0(void);
 extern unsigned char qmi8658_readStatus1(void);
 extern float qmi8658_readTemp(void);
 extern void qmi8658_read_timestamp(unsigned int *tim_count);
-extern void qmi8658_read_xyz(float acc[3], float gyro[3]);
-extern void qmi8658_read_sensor_data(float acc[3], float gyro[3]);
+// Return true only when a new sample was read successfully.
+extern bool qmi8658_read_xyz(float acc[3], float gyro[3]);
+extern bool qmi8658_read_sensor_data(float acc[3], float gyro[3]);
 #if defined(QMI8658_USE_PEDOMETER)
 extern unsigned int qmi8658_read_pedometer(void);
 #endif

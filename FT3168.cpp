@@ -25,21 +25,20 @@ void Touch_Init(void)
 }
 uint8_t getTouch(uint16_t *x,uint16_t *y)
 {
-  uint8_t data;
-  uint8_t buf[4];
-  I2C_read_buff(I2C_ADDR_FT3168,0x02,&data,1);
-  if(data)
-  {
-    I2C_read_buff(I2C_ADDR_FT3168,0x03,buf,4);
-    *x = (((uint16_t)buf[0] & 0x0f)<<8) | (uint16_t)buf[1];
-    *y = (((uint16_t)buf[2] & 0x0f)<<8) | (uint16_t)buf[3];
-    if(*x > DISPLAY_WIDTH)
-    *x = DISPLAY_WIDTH;
-    if(*y > DISPLAY_HEIGHT)
-    *y = DISPLAY_HEIGHT;
-    return 1;
-  }
-  return 0;
+  // Reject invalid frames instead of reporting phantom touches at the screen edge.
+  uint8_t buf[5];
+  if (I2C_read_buff(I2C_ADDR_FT3168, 0x02, buf, sizeof(buf)) != ESP_OK ||
+      buf[0] == 0 || buf[0] > 2)
+    return 0;
+
+  const uint16_t tx = ((buf[1] & 0x0f) << 8) | buf[2];
+  const uint16_t ty = ((buf[3] & 0x0f) << 8) | buf[4];
+  if (tx >= DISPLAY_WIDTH || ty >= DISPLAY_HEIGHT)
+    return 0;
+
+  *x = tx;
+  *y = ty;
+  return 1;
 }
 
 

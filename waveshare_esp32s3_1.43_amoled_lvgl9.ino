@@ -6,6 +6,11 @@
 // Keep it this way, everything is configured correctly
 #define LV_CONF_INCLUDE_SIMPLE
 
+// Comment out for a custom SquareLine UI without the surface level.
+#define USE_BUILT_IN_SURFACE_LEVEL_EXAMPLE
+// Uncomment only for the Arduino Maker Workshop serial tests.
+// #define LEVEL_SERIAL_TESTS
+
 #include <lvgl.h> // Install "lvgl" with the Library Manager (last tested on v9.2.2)
 #include "amoled.h"
 #include "FT3168.h"   // Capacitive Touch functions
@@ -28,20 +33,18 @@ lv_color_t *lvgl_buf2 = nullptr;
 #define READ_SAMPLE_INTERVAL_MS 50     // Interval in ms to read a sample from the QMI8658
 #define MOVE_BUBBLE_INTERVAL_MS 100     // Interval in ms to adjust bubble movement in the UI
 
-// Global to store the latest sample read the accelerometer and gyroscope (QMI8658)
-typedef struct
+// A one-slot queue keeps all three axes from the same sample across cores.
+struct ImuData
 {
-    float ax, ay, az;
-    float gx, gy, gz;
-    float temp;
-} ImuData;
-volatile ImuData g_imu;
+    float acc[3];
+    uint32_t sampledAt;
+};
+static QueueHandle_t imuSamples;
+static constexpr uint32_t SAMPLE_TIMEOUT_MS = 500;
 
-extern lv_obj_t *uic_bubble;     // The bubble to move on the screen to show the level
-extern lv_obj_t *uic_target_on;  // Target image to show when bubble is almost "level"
-extern lv_obj_t *uic_target_off; // Target image to show otherwise
-extern lv_obj_t *uic_Label_x;    // Label for the y position of the bubble
-extern lv_obj_t *uic_Label_y;    // Label for the x position of the bubble
+#ifdef LEVEL_SERIAL_TESTS
+#include "level_tests.h"
+#endif
 #endif
 
 void setup()
@@ -51,13 +54,12 @@ void setup()
     // Optional: Give time to the serial port to show initial messages printed on the serial monitor upon reset
     delay(4000);
 
-    // Initialize the touch screen
-    Serial.println("Touche screen initialization");
+    // The touch controller and IMU share the same I2C bus.
     Touch_Init();
 
     // Initialize QMI8658 6-axis IMU
     Serial.println("QMI8658 6-axis IMU initialization");
-    qmi8658_init();
+    const bool imuReady = qmi8658_init();
     delay(1000); // Do not change this delay, it is required by the QMI8658
 
     // Display initialization
@@ -112,22 +114,31 @@ void setup()
     lv_log_register_print_cb(my_print);
 #endif
 
+    ui_init();
 #ifdef USE_BUILT_IN_SURFACE_LEVEL_EXAMPLE
-    // Launch the UI example
-    ui_init();
-    // Create the task to read QMI8658 6-axis IMU (3-axis accelerometer and 3-axis gyroscope)
-    xTaskCreatePinnedToCore(imu_task, "imu", 4096, NULL, 2, NULL, 0);
-    // Periodic timer to update/move the bubble image using latest IMU data
-    lv_timer_create(move_bubble, MOVE_BUBBLE_INTERVAL_MS, NULL); // ~20 Hz
-#else
-    // If you want to use a UI created with Squarline Studio, call it here
-    ui_init();
+    show_no_sample();
+    if (!imuReady)
+    {
+        Serial.println("Surface level unavailable: QMI8658 initialization failed");
+        return;
+    }
+    imuSamples = xQueueCreate(1, sizeof(ImuData));
+    if (!imuSamples || xTaskCreatePinnedToCore(imu_task, "imu", 4096, NULL, 2, NULL, 0) != pdPASS)
+    {
+        Serial.println("Surface level unavailable: could not start IMU sampling");
+        return;
+    }
+    if (!lv_timer_create(move_bubble, MOVE_BUBBLE_INTERVAL_MS, NULL))
+        Serial.println("Surface level unavailable: could not start display timer");
 #endif
 }
 
 void loop()
 {
     lv_timer_handler(); /* let LVGL do its GUI work */
+#if defined(USE_BUILT_IN_SURFACE_LEVEL_EXAMPLE) && defined(LEVEL_SERIAL_TESTS)
+    pollLevelTests();
+#endif
     delay(5);
 }
 
@@ -197,20 +208,26 @@ static void imu_task(void *arg)
 {
     for (;;)
     {
-        float acc[3], gyro[3];
-        float temp = 0;
-        qmi8658_read_xyz(acc, gyro);
-        temp = qmi8658_readTemp();
-        g_imu.ax = acc[0];
-        g_imu.ay = acc[1];
-        g_imu.az = acc[2];
-        g_imu.gx = gyro[0];
-        g_imu.gy = gyro[1];
-        g_imu.gz = gyro[2];
-        g_imu.temp = temp;
+        ImuData sample;
+        float gyro[3];
+        if (qmi8658_read_xyz(sample.acc, gyro))
+        {
+            sample.sampledAt = millis();
+            xQueueOverwrite(imuSamples, &sample);
+        }
 
         vTaskDelay(pdMS_TO_TICKS(READ_SAMPLE_INTERVAL_MS));
     }
+}
+
+// Never show the design-time angles or a centered bubble without sensor data.
+static void show_no_sample()
+{
+    lv_label_set_text(uic_Label_x, "--");
+    lv_label_set_text(uic_Label_y, "--");
+    lv_obj_add_flag(uic_bubble, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(uic_target_on, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(uic_target_off, LV_OBJ_FLAG_HIDDEN);
 }
 
 // Periodic LVGL timer to move the bubble image based on latest IMU data
@@ -220,21 +237,34 @@ void move_bubble(lv_timer_t *timer)
     if (!uic_bubble)
         return; // UI not ready yet
 
-    // Ensure our manual positioning takes effect and object is visible/foreground
-    static bool bubble_prepared = false;
-    if (!bubble_prepared)
+    ImuData sample;
+    static bool active = false;
+    static float sm_ax, sm_ay, sm_az;
+    if (xQueuePeek(imuSamples, &sample, 0) != pdTRUE || millis() - sample.sampledAt > SAMPLE_TIMEOUT_MS)
     {
+        if (active)
+        {
+            Serial.println("Surface level: no fresh IMU samples");
+            show_no_sample();
+            active = false;
+        }
+        return;
+    }
+    if (!active)
+    {
+        sm_ax = sample.acc[0];
+        sm_ay = sample.acc[1];
+        sm_az = sample.acc[2];
         lv_obj_set_align(uic_bubble, LV_ALIGN_TOP_LEFT);
         lv_obj_clear_flag(uic_bubble, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(uic_bubble);
-        bubble_prepared = true;
+        lv_obj_update_layout(uic_bubble);
     }
 
     // Smooth IMU a bit to keep motion calm
-    static float sm_ax = 0.0f, sm_ay = 0.0f, sm_az = 0.0f;
-    sm_ax = sm_ax + 0.2f * (g_imu.ax - sm_ax);
-    sm_ay = sm_ay + 0.2f * (g_imu.ay - sm_ay);
-    sm_az = sm_az + 0.2f * (g_imu.az - sm_az);
+    sm_ax += 0.2f * (sample.acc[0] - sm_ax);
+    sm_ay += 0.2f * (sample.acc[1] - sm_ay);
+    sm_az += 0.2f * (sample.acc[2] - sm_az);
 
     // Compute pitch/roll from accel only
     float pitch_deg = (180.0f / 3.1415926f) * atan2f(-sm_ax, sqrtf(sm_ay * sm_ay + sm_az * sm_az));
@@ -304,8 +334,16 @@ void move_bubble(lv_timer_t *timer)
     int y = (int)lrintf((float)cy + dy - bh / 2.0f);
     lv_label_set_text_fmt(uic_Label_x, "%.1f°", used_roll);
     lv_label_set_text_fmt(uic_Label_y, "%.1f°", used_pitch);
-    // Serial.printf("Bubble x=%d,y=%d\n",x,y);
     lv_obj_set_pos(uic_bubble, x, y);
+    if (!active)
+    {
+        Serial.printf("Surface level active: X=%s Y=%s bubble=(%d,%d)\n",
+                      lv_label_get_text(uic_Label_x), lv_label_get_text(uic_Label_y), x, y);
+        active = true;
+    }
+#ifdef LEVEL_SERIAL_TESTS
+    recordBubbleUpdate(x, y, used_roll, used_pitch, rr <= TARGET_THRESHOLD_PX);
+#endif
 
     // Toggle target images depending on proximity to center
     const int target_threshold_px = TARGET_THRESHOLD_PX; // when to considered "level"

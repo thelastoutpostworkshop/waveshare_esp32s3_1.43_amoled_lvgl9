@@ -23,7 +23,7 @@ static qmi8658_cali g_cali;
 unsigned char qmi8658_write_reg(unsigned char reg, unsigned char value)
 {
 	uint8_t buf = value;
-  if(I2C_writr_buff(0x6b,reg,&buf,1) != ESP_OK)
+  if(I2C_writr_buff(g_imu.slave,reg,&buf,1) != ESP_OK)
 	{
 		ESP_LOGW(tag,"qmi8658c_send failed\n");
 	}
@@ -32,7 +32,7 @@ unsigned char qmi8658_write_reg(unsigned char reg, unsigned char value)
 
 unsigned char qmi8658_write_regs(unsigned char reg, unsigned char *value, unsigned char len)
 {
-  if(I2C_writr_buff(0x6b,reg,value,len) != ESP_OK)
+  if(I2C_writr_buff(g_imu.slave,reg,value,len) != ESP_OK)
 	{
 		ESP_LOGW(tag,"qmi8658c_Sends failed\n");
 	}
@@ -41,9 +41,11 @@ unsigned char qmi8658_write_regs(unsigned char reg, unsigned char *value, unsign
 
 unsigned char qmi8658_read_reg(unsigned char reg, unsigned char* buf, unsigned short len)
 {
-  if(I2C_read_buff(0x6b,reg,buf,len) != ESP_OK)
+  if(I2C_read_buff(g_imu.slave,reg,buf,len) != ESP_OK)
 	{
 		ESP_LOGW(tag,"qmi8658c_read failed\n");
+		memset(buf, 0, len);
+		return 0;
 	}
   return 1;
 }
@@ -517,13 +519,14 @@ void qmi8658_read_timestamp(unsigned int *tim_count)
 	}
 }
 
-void qmi8658_read_sensor_data(float acc[3], float gyro[3])
+bool qmi8658_read_sensor_data(float acc[3], float gyro[3])
 {
 	unsigned char	buf_reg[12];
 	short 			raw_acc_xyz[3];
 	short 			raw_gyro_xyz[3];
 
-	qmi8658_read_reg(Qmi8658Register_Ax_L, buf_reg, 12);
+	if (!qmi8658_read_reg(Qmi8658Register_Ax_L, buf_reg, 12))
+		return false;
 	raw_acc_xyz[0] = (short)((unsigned short)(buf_reg[1]<<8) |( buf_reg[0]));
 	raw_acc_xyz[1] = (short)((unsigned short)(buf_reg[3]<<8) |( buf_reg[2]));
 	raw_acc_xyz[2] = (short)((unsigned short)(buf_reg[5]<<8) |( buf_reg[4]));
@@ -555,9 +558,10 @@ void qmi8658_read_sensor_data(float acc[3], float gyro[3])
 	gyro[1] = (float)(raw_gyro_xyz[1]*M_PI)/(g_imu.ssvt_g*180);
 	gyro[2] = (float)(raw_gyro_xyz[2]*M_PI)/(g_imu.ssvt_g*180);
 #endif
+	return true;
 }
 
-void qmi8658_read_xyz(float acc[3], float gyro[3])
+bool qmi8658_read_xyz(float acc[3], float gyro[3])
 {
 	unsigned char	status;
 	unsigned char data_ready = 0;
@@ -578,7 +582,8 @@ void qmi8658_read_xyz(float acc[3], float gyro[3])
 #endif
 	if(data_ready)
 	{
-		qmi8658_read_sensor_data(acc, gyro);
+		if (!qmi8658_read_sensor_data(acc, gyro))
+			return false;
 		qmi8658_axis_convert(acc, gyro, 0);
 #if defined(QMI8658_USE_CALI)
 		qmi8658_data_cali(1, acc);
@@ -599,8 +604,8 @@ void qmi8658_read_xyz(float acc[3], float gyro[3])
 		gyro[0] = g_imu.imu[3];
 		gyro[1] = g_imu.imu[4];
 		gyro[2] = g_imu.imu[5];
-		qmi8658_log("data ready fail!\n");
 	}
+	return data_ready != 0;
 }
 
 
@@ -684,7 +689,7 @@ unsigned char qmi8658_get_id(void)
 {
 	unsigned char qmi8658_chip_id = 0x00;
 	unsigned char qmi8658_revision_id = 0x00;
-	unsigned char qmi8658_slave[2] = {QMI8658_SLAVE_ADDR_L, QMI8658_SLAVE_ADDR_H};
+	unsigned char qmi8658_slave[2] = {QMI8658_SLAVE_ADDR_H, QMI8658_SLAVE_ADDR_L};
 	int retry = 0;
 	unsigned char iCount = 0;
 	unsigned char firmware_id[3];

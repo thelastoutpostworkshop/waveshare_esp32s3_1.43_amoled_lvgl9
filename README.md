@@ -30,4 +30,15 @@ The repository also includes the generated SquareLine Studio UI source, making i
 - Modify labels, graphics, and screens using the included SquareLine Studio project in `Squareline_studio_project`
 - Use the project as a hardware/software base for other AMOLED touch applications on the same board
 
+## Checking the level
+
+Leave `USE_BUILT_IN_SURFACE_LEVEL_EXAMPLE` enabled for the live level. At 115200 baud, the first valid sample prints `Surface level active` with the angles and bubble position. If samples stop for more than 500 ms, the display hides the bubble and shows dashes until fresh data arrives.
+
+For a development build, uncomment `#define LEVEL_SERIAL_TESTS` in the sketch, then compile and upload with the `amoled` profile. In Arduino Maker Workshop, discover the tests on the board's serial port at 115200 baud. All three tests take no parameters.
+
+- `imu` checks the sensor ID, sample age and acceleration magnitude. Hold the board still for this test.
+- `bubble` checks the LVGL coordinates, angle labels and target state. Compare readings at two different tilts to check movement.
+- `touch` reports the controller status, raw coordinates and LVGL input state. Test once at rest and once while holding a finger on the display.
+
+The tests are off by default. Comment out `LEVEL_SERIAL_TESTS` again before building for normal use.
 
