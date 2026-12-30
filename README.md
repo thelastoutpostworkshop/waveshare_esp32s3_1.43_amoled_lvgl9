@@ -1,6 +1,6 @@
 # Surface Level Project with Waveshare ESP32-S3 1.43inch AMOLED Touch Display
 <a href="https://www.buymeacoffee.com/thelastoutpostworkshop" target="_blank">
-<img src="https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png" alt="Buy Me A Coffee">
+<img src="https://cdn.buymeacoffee.com/buttons/v2/default-orange.png" alt="Buy Me A Coffee" width="200"></a>
 </a>
 
 ## Youtube Tutorial
